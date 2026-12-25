@@ -1,0 +1,8 @@
+TARGET := iphone:clang:9.3:9.0
+ARCHS = armv7
+include $(THEOS)/makefiles/common.mk
+APPLICATION_NAME = MusicIOS
+MusicIOS_FILES = Music-iOS/main.m Music-iOS/AppDelegate.m Music-iOS/MusicViewController.m
+MusicIOS_FRAMEWORKS = UIKit Foundation AVFoundation CoreGraphics
+MusicIOS_CFLAGS = -fobjc-arc -Wno-error -Wno-deprecated-declarations
+include $(THEOS_MAKE_PATH)/application.mk

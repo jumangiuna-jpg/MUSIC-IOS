@@ -1,0 +1,27 @@
+name: IPA iOS 9
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    env:
+      THEOS: /home/runner/theos
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y fakeroot libxml2 imagemagick zip
+      - name: Theos, toolchain y SDK
+        run: |
+          git clone --recursive --depth 1 https://github.com/theos/theos.git $THEOS
+          mkdir -p $THEOS/toolchain $THEOS/sdks
+          curl -sL https://github.com/L1ghtmann/llvm-project/releases/latest/download/iOSToolchain-x86_64.tar.xz | tar -xJf - -C $THEOS/toolchain/
+          git clone --depth 1 https://github.com/theos/sdks.git /tmp/sdks
+          cp -r /tmp/sdks/iPhoneOS9.3.sdk $THEOS/sdks/
+      - name: Iconos y pantallas
+        run: |
+          for s in 76 152; do convert Music-iOS/AppIcon.png -resize ${s}x${s} Resources/Icon-$s.png; done
+          convert -size 768x1024 xc:black Resources/Default-Portrait~ipad.png
+          convert -size 1024x768 xc:black Resources/Default-Landscape~ipad.png
+      - run: make package FINALPACKAGE=1 PACKAGE_FORMAT=ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MusicIOS-ipa
+          path: packages/*.ipa
