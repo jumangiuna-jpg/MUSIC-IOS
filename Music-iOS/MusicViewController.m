@@ -1,20 +1,70 @@
 #import "MusicViewController.h"
-#import "OnlineViewController.h"
+#import <AVFoundation/AVFoundation.h>
 #import <MediaPlayer/MediaPlayer.h>
 #import <CoreMedia/CoreMedia.h>
 #define RGB(r,g,b) [UIColor colorWithRed:r/255.0 green:g/255.0 blue:b/255.0 alpha:1]
+enum { HOME, TRACKS, LIBRARY };
 
-@interface MusicViewController ()
+static UILabel *Label(CGFloat size, BOOL bold, UIView *v) {
+    UILabel *l = [UILabel new];
+    l.font = bold ? [UIFont boldSystemFontOfSize:size] : [UIFont systemFontOfSize:size];
+    l.textColor = bold ? [UIColor whiteColor] : RGB(170,170,170);
+    [v addSubview:l];
+    return l;
+}
+
+@interface Card : UICollectionViewCell
+@property (nonatomic, strong) UIImageView *art;
+@property (nonatomic, strong) UILabel *title, *sub;
+@property (nonatomic, strong) UIButton *dl;
+@property (nonatomic, strong) NSString *key;
+@end
+@implementation Card
+- (instancetype)initWithFrame:(CGRect)f {
+    self = [super initWithFrame:f];
+    _art = [UIImageView new];
+    _art.contentMode = UIViewContentModeScaleAspectFill;
+    _art.clipsToBounds = YES;
+    _art.layer.cornerRadius = 6;
+    [self.contentView addSubview:_art];
+    _title = Label(16, YES, self.contentView);
+    _sub = Label(13, NO, self.contentView);
+    _dl = [UIButton buttonWithType:UIButtonTypeSystem];
+    [_dl setTitle:@"⤓" forState:UIControlStateNormal];
+    _dl.titleLabel.font = [UIFont systemFontOfSize:30];
+    _dl.tintColor = [UIColor whiteColor];
+    [self.contentView addSubview:_dl];
+    return self;
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat w = self.bounds.size.width, h = self.bounds.size.height;
+    if (h > 90) {
+        _art.frame = CGRectMake(0, 0, w, w);
+        _title.frame = CGRectMake(0, w + 6, w, 20);
+        _sub.frame = CGRectMake(0, w + 27, w, 18);
+    } else {
+        _art.frame = CGRectMake(0, 4, h - 8, h - 8);
+        _title.frame = CGRectMake(h + 6, 13, w - h - 62, 20);
+        _sub.frame = CGRectMake(h + 6, 36, w - h - 62, 18);
+        _dl.frame = CGRectMake(w - 50, 10, 50, h - 20);
+    }
+}
+@end
+
+@interface MusicViewController () <UICollectionViewDataSource, UICollectionViewDelegateFlowLayout, UISearchBarDelegate>
 @property (nonatomic, strong) AVPlayer *player;
-@property (nonatomic, strong) UITableView *table;
-@property (nonatomic, strong) NSArray *tracks;
-@property (nonatomic, strong) NSMutableDictionary *info;
-@property (nonatomic, strong) NSString *current;
-@property (nonatomic, strong) UIView *bar;
-@property (nonatomic, strong) UIImageView *cover;
-@property (nonatomic, strong) UILabel *name, *artist, *elapsed, *total, *empty;
+@property (nonatomic, strong) UICollectionView *grid;
+@property (nonatomic, strong) UISearchBar *search;
+@property (nonatomic, strong) UIScrollView *chips;
+@property (nonatomic, strong) UILabel *head, *status, *miniName, *miniArtist, *name, *artist, *elapsed, *total;
+@property (nonatomic, strong) UIButton *back, *homeB, *libB, *miniPlay, *playB, *prevB, *nextB, *mixB, *saveB, *closeB;
+@property (nonatomic, strong) UIView *mini, *full;
+@property (nonatomic, strong) UIImageView *miniArt, *cover;
 @property (nonatomic, strong) UISlider *slider;
-@property (nonatomic, strong) UIButton *prevB, *playB, *nextB, *mixB;
+@property (nonatomic, strong) NSArray *items, *albums, *queue;
+@property (nonatomic, strong) NSCache *images;
+@property (nonatomic) NSInteger mode, index, request, failures;
 @property (nonatomic) BOOL shuffle;
 @end
 
@@ -23,225 +73,415 @@
 - (NSString *)docs {
     return [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
 }
-
-- (UIImage *)thumb:(UIImage *)img {
-    CGRect r = CGRectMake(0, 0, 130, 130);
-    UIGraphicsBeginImageContextWithOptions(r.size, YES, 0);
-    if (img) [img drawInRect:r];
-    else {
-        [RGB(88,40,170) setFill];
-        UIRectFill(r);
-        [@"♫" drawInRect:CGRectMake(35, 20, 90, 100) withAttributes:@{NSFontAttributeName:[UIFont systemFontOfSize:72], NSForegroundColorAttributeName:[UIColor whiteColor]}];
-    }
-    UIImage *out = UIGraphicsGetImageFromCurrentImageContext();
-    UIGraphicsEndImageContext();
-    return out;
+- (NSString *)text:(id)v {
+    if ([v isKindOfClass:[NSArray class]]) v = [v firstObject];
+    return [v isKindOfClass:[NSString class]] ? v : @"";
 }
-
-- (NSDictionary *)meta:(NSString *)file {
-    if (self.info[file]) return self.info[file];
-    NSString *title = [file stringByDeletingPathExtension], *artist = @"Artista desconocido";
-    UIImage *art = nil;
-    AVURLAsset *a = [AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:[[self docs] stringByAppendingPathComponent:file]] options:nil];
-    for (AVMetadataItem *m in a.commonMetadata) {
-        if ([m.commonKey isEqualToString:@"title"] && m.stringValue.length) title = m.stringValue;
-        if ([m.commonKey isEqualToString:@"artist"] && m.stringValue.length) artist = m.stringValue;
-        if ([m.commonKey isEqualToString:@"artwork"] && m.dataValue) art = [UIImage imageWithData:m.dataValue];
-    }
-    NSDictionary *d = @{@"title":title, @"artist":artist, @"art":[self thumb:art]};
-    self.info[file] = d;
-    return d;
-}
-
-- (UILabel *)label:(CGFloat)size color:(UIColor *)c in:(UIView *)v {
-    UILabel *l = [UILabel new];
-    l.font = [UIFont systemFontOfSize:size];
-    l.textColor = c;
-    [v addSubview:l];
-    return l;
-}
-
-- (UIButton *)button:(NSString *)t size:(CGFloat)s action:(SEL)a {
+- (UIButton *)button:(NSString *)t size:(CGFloat)s action:(SEL)a in:(UIView *)v {
     UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
     [b setTitle:t forState:UIControlStateNormal];
     b.titleLabel.font = [UIFont systemFontOfSize:s];
     b.tintColor = [UIColor whiteColor];
     [b addTarget:self action:a forControlEvents:UIControlEventTouchUpInside];
-    [self.bar addSubview:b];
+    [v addSubview:b];
     return b;
 }
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"Mi música";
-    self.info = [NSMutableDictionary dictionary];
-    self.view.backgroundColor = RGB(14,10,28);
-    [[AVAudioSession sharedInstance] setCategory:AVAudioSessionCategoryPlayback error:nil];
-    [[AVAudioSession sharedInstance] setActive:YES error:nil];
+    self.view.backgroundColor = RGB(3,3,3);
+    self.images = [NSCache new];
+    self.head = Label(26, YES, self.view);
+    self.back = [self button:@"‹" size:40 action:@selector(goBack) in:self.view];
+    self.search = [UISearchBar new];
+    self.search.barStyle = UIBarStyleBlack;
+    self.search.searchBarStyle = UISearchBarStyleMinimal;
+    self.search.keyboardAppearance = UIKeyboardAppearanceDark;
+    self.search.placeholder = @"Buscar canciones o artistas";
+    self.search.delegate = self;
+    [self.view addSubview:self.search];
+    self.chips = [UIScrollView new];
+    self.chips.showsHorizontalScrollIndicator = NO;
+    [self.view addSubview:self.chips];
+    CGFloat x = 16;
+    for (NSString *g in @[@"Cumbia", @"Salsa", @"Bachata", @"Reggaeton", @"Rock", @"Pop", @"Ranchera", @"Lofi", @"Electronic"]) {
+        UIButton *b = [self button:g size:15 action:@selector(chip:) in:self.chips];
+        b.backgroundColor = RGB(38,38,38);
+        b.layer.cornerRadius = 8;
+        b.frame = CGRectMake(x, 4, 105, 36);
+        x += 115;
+    }
+    self.chips.contentSize = CGSizeMake(x, 44);
+    UICollectionViewFlowLayout *l = [UICollectionViewFlowLayout new];
+    l.sectionInset = UIEdgeInsetsMake(10, 16, 16, 16);
+    l.minimumInteritemSpacing = 14;
+    l.minimumLineSpacing = 14;
+    self.grid = [[UICollectionView alloc] initWithFrame:CGRectZero collectionViewLayout:l];
+    self.grid.backgroundColor = [UIColor clearColor];
+    self.grid.alwaysBounceVertical = YES;
+    self.grid.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
+    self.grid.dataSource = self;
+    self.grid.delegate = self;
+    [self.grid registerClass:[Card class] forCellWithReuseIdentifier:@"c"];
+    [self.grid addGestureRecognizer:[[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(hold:)]];
+    [self.view addSubview:self.grid];
+    self.status = Label(15, NO, self.view);
+    self.status.textAlignment = NSTextAlignmentCenter;
+    self.homeB = [self button:@"Inicio" size:16 action:@selector(home) in:self.view];
+    self.libB = [self button:@"Biblioteca" size:16 action:@selector(library) in:self.view];
 
-    self.table = [UITableView new];
-    self.table.backgroundColor = [UIColor clearColor];
-    self.table.separatorColor = RGB(45,35,75);
-    self.table.rowHeight = 76;
-    self.table.tableFooterView = [UIView new];
-    self.table.dataSource = self;
-    self.table.delegate = self;
-    [self.view addSubview:self.table];
-    self.empty = [self label:20 color:RGB(160,150,190) in:self.view];
-    self.empty.text = @"Sin canciones. Toca + para añadir una.";
-    self.empty.textAlignment = NSTextAlignmentCenter;
+    self.mini = [UIView new];
+    self.mini.backgroundColor = RGB(33,33,33);
+    [self.view addSubview:self.mini];
+    [self.mini addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(openPlayer)]];
+    self.miniArt = [UIImageView new];
+    [self.mini addSubview:self.miniArt];
+    self.miniName = Label(16, YES, self.mini);
+    self.miniArtist = Label(13, NO, self.mini);
+    self.miniPlay = [self button:@"▶\uFE0E" size:26 action:@selector(toggle) in:self.mini];
+    self.mini.hidden = YES;
 
-    self.bar = [UIView new];
-    self.bar.backgroundColor = RGB(34,22,66);
-    [self.view addSubview:self.bar];
+    self.full = [UIView new];
+    self.full.backgroundColor = RGB(18,18,18);
+    self.full.hidden = YES;
+    [self.view addSubview:self.full];
+    self.closeB = [self button:@"Cerrar" size:17 action:@selector(closePlayer) in:self.full];
     self.cover = [UIImageView new];
-    self.cover.image = [self thumb:nil];
-    self.cover.layer.cornerRadius = 10;
+    self.cover.contentMode = UIViewContentModeScaleAspectFill;
     self.cover.clipsToBounds = YES;
-    [self.bar addSubview:self.cover];
-    self.name = [self label:20 color:[UIColor whiteColor] in:self.bar];
-    self.name.text = @"Nada sonando";
-    self.artist = [self label:14 color:RGB(170,160,200) in:self.bar];
-    self.elapsed = [self label:12 color:RGB(170,160,200) in:self.bar];
-    self.total = [self label:12 color:RGB(170,160,200) in:self.bar];
+    self.cover.layer.cornerRadius = 12;
+    [self.full addSubview:self.cover];
+    self.name = Label(24, YES, self.full);
+    self.artist = Label(17, NO, self.full);
+    self.elapsed = Label(12, NO, self.full);
+    self.total = Label(12, NO, self.full);
+    self.total.textAlignment = NSTextAlignmentRight;
     self.slider = [UISlider new];
-    self.slider.minimumTrackTintColor = RGB(170,90,255);
+    self.slider.minimumTrackTintColor = [UIColor whiteColor];
     self.slider.continuous = NO;
     [self.slider addTarget:self action:@selector(seek) forControlEvents:UIControlEventValueChanged];
-    [self.bar addSubview:self.slider];
-    self.prevB = [self button:@"◀\uFE0E◀\uFE0E" size:26 action:@selector(prev)];
-    self.playB = [self button:@"▶\uFE0E" size:40 action:@selector(toggle)];
-    self.nextB = [self button:@"▶\uFE0E▶\uFE0E" size:26 action:@selector(next)];
-    self.mixB = [self button:@"Aleatorio" size:14 action:@selector(mix)];
-    self.mixB.tintColor = RGB(120,110,150);
-    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemAdd target:self action:@selector(addURL)];
+    [self.full addSubview:self.slider];
+    self.prevB = [self button:@"◀\uFE0E◀\uFE0E" size:28 action:@selector(prev) in:self.full];
+    self.playB = [self button:@"▶\uFE0E" size:34 action:@selector(toggle) in:self.full];
+    self.playB.backgroundColor = [UIColor whiteColor];
+    self.playB.tintColor = [UIColor blackColor];
+    self.playB.layer.cornerRadius = 38;
+    self.nextB = [self button:@"▶\uFE0E▶\uFE0E" size:28 action:@selector(next) in:self.full];
+    self.mixB = [self button:@"Aleatorio" size:15 action:@selector(mix) in:self.full];
+    self.mixB.tintColor = RGB(120,120,120);
+    self.saveB = [self button:@"⤓ Descargar" size:17 action:@selector(saveCurrent) in:self.full];
 
-    self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemSearch target:self action:@selector(online)];
+    [self setupAudio];
+    [self home];
+}
 
-    self.player = [AVPlayer new];
-    __weak MusicViewController *me = self;
-    [self.player addPeriodicTimeObserverForInterval:CMTimeMake(1, 2) queue:nil usingBlock:^(CMTime t) { [me tick]; }];
-    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(ended:) name:AVPlayerItemDidPlayToEndTimeNotification object:nil];
-    [self reload];
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    self.navigationController.navigationBarHidden = YES;
 }
 
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
-    CGFloat w = self.view.bounds.size.width, h = self.view.bounds.size.height, x = 170, c = x + (w - x - 20) / 2;
-    self.table.frame = CGRectMake(0, 0, w, h - 170);
-    self.empty.frame = CGRectMake(0, 80, w, 30);
-    self.bar.frame = CGRectMake(0, h - 170, w, 170);
-    self.cover.frame = CGRectMake(20, 20, 130, 130);
-    self.name.frame = CGRectMake(x, 18, w - x - 20, 26);
-    self.artist.frame = CGRectMake(x, 44, w - x - 20, 20);
-    self.elapsed.frame = CGRectMake(x, 75, 45, 20);
-    self.slider.frame = CGRectMake(x + 50, 70, w - x - 120, 30);
-    self.total.frame = CGRectMake(w - 62, 75, 45, 20);
-    self.prevB.frame = CGRectMake(c - 130, 108, 70, 50);
-    self.playB.frame = CGRectMake(c - 30, 105, 60, 56);
-    self.nextB.frame = CGRectMake(c + 60, 108, 70, 50);
-    self.mixB.frame = CGRectMake(w - 100, 113, 80, 40);
+    CGFloat w = self.view.bounds.size.width, h = self.view.bounds.size.height;
+    BOOL inside = self.mode == TRACKS;
+    self.back.hidden = !inside;
+    self.back.frame = CGRectMake(6, 24, 44, 44);
+    self.head.frame = CGRectMake(inside ? 54 : 16, 28, w - 70, 36);
+    self.search.hidden = self.chips.hidden = self.mode != HOME;
+    self.search.frame = CGRectMake(8, 68, w - 16, 44);
+    self.chips.frame = CGRectMake(0, 116, w, 44);
+    CGFloat top = self.mode == HOME ? 166 : 74, bottom = h - 56 - (self.mini.hidden ? 0 : 66);
+    self.grid.frame = CGRectMake(0, top, w, bottom - top);
+    self.status.frame = CGRectMake(10, top, w - 20, 24);
+    self.mini.frame = CGRectMake(0, bottom, w, 66);
+    self.miniArt.frame = CGRectMake(10, 8, 50, 50);
+    self.miniName.frame = CGRectMake(72, 12, w - 150, 22);
+    self.miniArtist.frame = CGRectMake(72, 35, w - 150, 18);
+    self.miniPlay.frame = CGRectMake(w - 66, 8, 50, 50);
+    self.homeB.frame = CGRectMake(0, h - 56, w / 2, 56);
+    self.libB.frame = CGRectMake(w / 2, h - 56, w / 2, 56);
+
+    self.full.frame = self.view.bounds;
+    CGFloat s = MIN(w - 80, h - 330), x = (w - s) / 2, y = 70 + s;
+    self.closeB.frame = CGRectMake(10, 26, 80, 40);
+    self.cover.frame = CGRectMake(x, 70, s, s);
+    self.name.frame = CGRectMake(x, y + 18, s, 30);
+    self.artist.frame = CGRectMake(x, y + 50, s, 22);
+    self.slider.frame = CGRectMake(x, y + 82, s, 30);
+    self.elapsed.frame = CGRectMake(x, y + 112, 60, 16);
+    self.total.frame = CGRectMake(x + s - 60, y + 112, 60, 16);
+    self.prevB.frame = CGRectMake(w / 2 - 150, y + 137, 80, 60);
+    self.playB.frame = CGRectMake(w / 2 - 38, y + 129, 76, 76);
+    self.nextB.frame = CGRectMake(w / 2 + 70, y + 137, 80, 60);
+    self.mixB.frame = CGRectMake(x, y + 215, 100, 40);
+    self.saveB.frame = CGRectMake(x + s - 140, y + 215, 140, 40);
+    [self.grid.collectionViewLayout invalidateLayout];
 }
 
-- (void)viewDidAppear:(BOOL)animated {
-    [super viewDidAppear:animated];
-    [[UIApplication sharedApplication] beginReceivingRemoteControlEvents];
-    [self becomeFirstResponder];
+- (void)show:(NSArray *)items mode:(NSInteger)m title:(NSString *)t {
+    self.items = items;
+    self.mode = m;
+    self.head.text = t;
+    self.status.text = items.count ? @"" : (m == LIBRARY ? @"Todavía no tienes descargas" : @"");
+    [self.view setNeedsLayout];
+    [self.view layoutIfNeeded];
+    [self.grid reloadData];
+    self.grid.contentOffset = CGPointZero;
 }
 
-- (BOOL)canBecomeFirstResponder { return YES; }
-
-- (void)remoteControlReceivedWithEvent:(UIEvent *)e {
-    if (e.subtype == UIEventSubtypeRemoteControlNextTrack) [self next];
-    else if (e.subtype == UIEventSubtypeRemoteControlPreviousTrack) [self prev];
-    else [self toggle];
-}
-
-- (void)reload {
-    NSArray *all = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:[self docs] error:nil];
-    NSArray *ext = @[@"mp3", @"m4a", @"aac", @"wav", @"aif", @"caf"];
-    NSMutableArray *found = [NSMutableArray array];
-    for (NSString *f in all)
-        if ([ext containsObject:[[f pathExtension] lowercaseString]]) [found addObject:f];
-    self.tracks = found;
-    self.empty.hidden = found.count > 0;
-    [self.table reloadData];
-}
-
-- (void)play:(NSString *)file {
-    self.current = file;
-    NSURL *u = [NSURL fileURLWithPath:[[self docs] stringByAppendingPathComponent:file]];
-    [self.player replaceCurrentItemWithPlayerItem:[AVPlayerItem playerItemWithURL:u]];
-    [self.player play];
-    NSDictionary *d = [self meta:file];
-    self.name.text = d[@"title"];
-    self.artist.text = d[@"artist"];
-    self.cover.image = d[@"art"];
-    [self.playB setTitle:@"❚❚\uFE0E" forState:UIControlStateNormal];
-    [MPNowPlayingInfoCenter defaultCenter].nowPlayingInfo = @{MPMediaItemPropertyTitle:d[@"title"], MPMediaItemPropertyArtist:d[@"artist"], MPMediaItemPropertyArtwork:[[MPMediaItemArtwork alloc] initWithImage:d[@"art"]]};
-    [self.table reloadData];
-}
-
-- (void)toggle {
-    if (!self.player.currentItem) {
-        if (self.tracks.count) [self play:self.tracks[0]];
-        return;
+- (void)home {
+    self.request++;
+    if (self.albums) [self show:self.albums mode:HOME title:@"▶ Music"];
+    else {
+        [self show:@[] mode:HOME title:@"▶ Music"];
+        [self find:@"musica latina"];
     }
+}
+- (void)goBack { [self home]; }
+- (void)chip:(UIButton *)b { [self find:[b titleForState:UIControlStateNormal]]; }
+- (void)searchBarSearchButtonClicked:(UISearchBar *)s {
+    [s resignFirstResponder];
+    [self find:s.text];
+}
+
+- (void)json:(NSURL *)url then:(void (^)(NSDictionary *))block {
+    NSInteger n = ++self.request;
+    self.status.text = @"Cargando...";
+    [[[NSURLSession sharedSession] dataTaskWithURL:url completionHandler:^(NSData *data, NSURLResponse *r, NSError *e) {
+        id j = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (n != self.request) return;
+            if ([j isKindOfClass:[NSDictionary class]]) block(j);
+            else self.status.text = @"Sin conexión. Intenta de nuevo.";
+        });
+    }] resume];
+}
+
+- (void)find:(NSString *)text {
+    NSString *q = [[text componentsSeparatedByCharactersInSet:[[NSCharacterSet alphanumericCharacterSet] invertedSet]] componentsJoinedByString:@" "];
+    q = [q stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+    if (!q.length) return;
+    NSURLComponents *c = [NSURLComponents componentsWithString:@"https://archive.org/advancedsearch.php"];
+    c.queryItems = @[
+        [NSURLQueryItem queryItemWithName:@"q" value:[NSString stringWithFormat:@"(%@) AND mediatype:(audio) AND format:(MP3) AND NOT collection:(podcasts OR podcasts_mirror OR radioprograms OR librivoxaudio OR audio_religion) AND NOT subject:(podcast) AND NOT access-restricted-item:true", q]],
+        [NSURLQueryItem queryItemWithName:@"fl[]" value:@"identifier,title,creator"],
+        [NSURLQueryItem queryItemWithName:@"sort[]" value:@"downloads desc"],
+        [NSURLQueryItem queryItemWithName:@"rows" value:@"60"],
+        [NSURLQueryItem queryItemWithName:@"output" value:@"json"]];
+    [self show:@[] mode:HOME title:@"▶ Music"];
+    [self json:c.URL then:^(NSDictionary *j) {
+        NSMutableArray *a = [NSMutableArray array];
+        for (NSDictionary *d in j[@"response"][@"docs"]) {
+            NSString *i = [self text:d[@"identifier"]];
+            [a addObject:@{@"id":i, @"title":[self text:d[@"title"]], @"artist":[self text:d[@"creator"]], @"art":[@"https://archive.org/services/img/" stringByAppendingString:i]}];
+        }
+        self.albums = a;
+        [self show:a mode:HOME title:@"▶ Music"];
+        if (!a.count) self.status.text = @"Sin resultados";
+    }];
+}
+
+- (void)openAlbum:(NSDictionary *)album {
+    [self show:@[] mode:TRACKS title:album[@"title"]];
+    [self json:[NSURL URLWithString:[@"https://archive.org/metadata/" stringByAppendingString:album[@"id"]]] then:^(NSDictionary *j) {
+        NSMutableArray *a = [NSMutableArray array];
+        for (NSDictionary *f in j[@"files"]) {
+            NSString *n = [self text:f[@"name"]];
+            if (![[n lowercaseString] hasSuffix:@".mp3"] || [[self text:f[@"private"]] isEqualToString:@"true"]) continue;
+            NSString *t = [self text:f[@"title"]];
+            if (!t.length) t = [[n lastPathComponent] stringByDeletingPathExtension];
+            NSString *path = [n stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLPathAllowedCharacterSet]];
+            NSURL *u = [NSURL URLWithString:[NSString stringWithFormat:@"https://archive.org/download/%@/%@", album[@"id"], path]];
+            [a addObject:@{@"title":t, @"artist":album[@"artist"], @"art":album[@"art"], @"url":u}];
+        }
+        [self show:a mode:TRACKS title:album[@"title"]];
+        if (!a.count) self.status.text = @"No hay canciones disponibles aquí";
+    }];
+}
+
+- (void)library {
+    self.request++;
+    NSMutableArray *a = [NSMutableArray array];
+    for (NSString *f in [[NSFileManager defaultManager] contentsOfDirectoryAtPath:[self docs] error:nil]) {
+        if (![@[@"mp3", @"m4a", @"aac", @"wav", @"aif", @"caf"] containsObject:[[f pathExtension] lowercaseString]]) continue;
+        NSString *path = [[self docs] stringByAppendingPathComponent:f];
+        [a addObject:@{@"title":[f stringByDeletingPathExtension], @"artist":@"Descargada", @"url":[NSURL fileURLWithPath:path], @"art":[path stringByAppendingString:@".jpg"]}];
+    }
+    [self show:a mode:LIBRARY title:@"Biblioteca"];
+}
+
+- (void)image:(NSString *)key then:(void (^)(UIImage *))block {
+    UIImage *img = [self.images objectForKey:key];
+    if (!img && ![key hasPrefix:@"http"]) img = [UIImage imageWithContentsOfFile:key];
+    if (img || ![key hasPrefix:@"http"]) { block(img); return; }
+    block(nil);
+    [[[NSURLSession sharedSession] dataTaskWithURL:[NSURL URLWithString:key] completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+        UIImage *i = d ? [UIImage imageWithData:d] : nil;
+        if (!i) return;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self.images setObject:i forKey:key];
+            block(i);
+        });
+    }] resume];
+}
+
+- (NSInteger)collectionView:(UICollectionView *)v numberOfItemsInSection:(NSInteger)s { return self.items.count; }
+- (CGSize)collectionView:(UICollectionView *)v layout:(UICollectionViewLayout *)l sizeForItemAtIndexPath:(NSIndexPath *)p {
+    CGFloat w = v.bounds.size.width - 32;
+    if (self.mode != HOME) return CGSizeMake(w, 68);
+    NSInteger n = w > 900 ? 5 : (w > 700 ? 4 : 3);
+    CGFloat c = floor((w - 14 * (n - 1)) / n);
+    return CGSizeMake(c, c + 48);
+}
+- (UICollectionViewCell *)collectionView:(UICollectionView *)v cellForItemAtIndexPath:(NSIndexPath *)p {
+    Card *c = [v dequeueReusableCellWithReuseIdentifier:@"c" forIndexPath:p];
+    NSDictionary *d = self.items[p.item];
+    c.title.text = d[@"title"];
+    c.sub.text = d[@"artist"];
+    c.dl.hidden = self.mode != TRACKS;
+    c.dl.tag = p.item;
+    [c.dl addTarget:self action:@selector(saveRow:) forControlEvents:UIControlEventTouchUpInside];
+    NSString *key = d[@"art"];
+    c.key = key;
+    c.art.backgroundColor = RGB(38,38,38);
+    [self image:key then:^(UIImage *i) { if ([c.key isEqualToString:key]) c.art.image = i; }];
+    return c;
+}
+- (void)collectionView:(UICollectionView *)v didSelectItemAtIndexPath:(NSIndexPath *)p {
+    [self.search resignFirstResponder];
+    if (self.mode == HOME) { [self openAlbum:self.items[p.item]]; return; }
+    self.queue = self.items;
+    self.failures = 0;
+    [self playAt:p.item];
+}
+
+- (void)saveRow:(UIButton *)b { [self save:self.items[b.tag]]; }
+- (void)saveCurrent { if (self.queue.count) [self save:self.queue[self.index]]; }
+- (void)save:(NSDictionary *)t {
+    if ([t[@"url"] isFileURL]) return;
+    NSString *safe = [[t[@"title"] componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"/\\:"]] componentsJoinedByString:@"-"];
+    if (safe.length > 80) safe = [safe substringToIndex:80];
+    NSString *dest = [[self docs] stringByAppendingPathComponent:[safe stringByAppendingString:@".mp3"]];
+    UIImage *art = [self.images objectForKey:t[@"art"]];
+    self.status.text = @"Descargando...";
+    [self.saveB setTitle:@"Descargando..." forState:UIControlStateNormal];
+    [[[NSURLSession sharedSession] downloadTaskWithURL:t[@"url"] completionHandler:^(NSURL *tmp, NSURLResponse *r, NSError *e) {
+        BOOL ok = tmp && !e && [(NSHTTPURLResponse *)r statusCode] == 200;
+        if (ok) {
+            [[NSFileManager defaultManager] removeItemAtPath:dest error:nil];
+            ok = [[NSFileManager defaultManager] moveItemAtURL:tmp toURL:[NSURL fileURLWithPath:dest] error:nil];
+            if (ok && art) [UIImageJPEGRepresentation(art, 0.8) writeToFile:[dest stringByAppendingString:@".jpg"] atomically:YES];
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.status.text = ok ? @"Guardada en Biblioteca" : @"No se pudo descargar";
+            [self.saveB setTitle:(ok ? @"✓ Guardada" : @"Reintentar") forState:UIControlStateNormal];
+            if (ok && self.mode == LIBRARY) [self library];
+        });
+    }] resume];
+}
+
+- (void)hold:(UILongPressGestureRecognizer *)g {
+    NSIndexPath *p = [self.grid indexPathForItemAtPoint:[g locationInView:self.grid]];
+    if (g.state != UIGestureRecognizerStateBegan || self.mode != LIBRARY || !p) return;
+    NSDictionary *t = self.items[p.item];
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:t[@"title"] message:nil preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:@"Borrar" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *x) {
+        [[NSFileManager defaultManager] removeItemAtURL:t[@"url"] error:nil];
+        [[NSFileManager defaultManager] removeItemAtPath:t[@"art"] error:nil];
+        [self library];
+    }]];
+    [a addAction:[UIAlertAction actionWithTitle:@"Cancelar" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:a animated:YES completion:nil];
+}
+
+- (void)setupAudio {
+    [[AVAudioSession sharedInstance] setCategory:AVAudioSessionCategoryPlayback error:nil];
+    [[AVAudioSession sharedInstance] setActive:YES error:nil];
+    [[UIApplication sharedApplication] beginReceivingRemoteControlEvents];
+    self.player = [AVPlayer new];
+    __weak MusicViewController *me = self;
+    [self.player addPeriodicTimeObserverForInterval:CMTimeMake(1, 2) queue:nil usingBlock:^(CMTime t) { [me tick]; }];
+    [self.player addObserver:self forKeyPath:@"currentItem.status" options:0 context:NULL];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(ended:) name:AVPlayerItemDidPlayToEndTimeNotification object:nil];
+    MPRemoteCommandCenter *r = [MPRemoteCommandCenter sharedCommandCenter];
+    [r.playCommand addTarget:self action:@selector(remotePlay)];
+    [r.pauseCommand addTarget:self action:@selector(remotePause)];
+    [r.togglePlayPauseCommand addTarget:self action:@selector(remoteToggle)];
+    [r.nextTrackCommand addTarget:self action:@selector(remoteNext)];
+    [r.previousTrackCommand addTarget:self action:@selector(remotePrev)];
+}
+- (MPRemoteCommandHandlerStatus)remotePlay { [self.player play]; [self refresh:YES]; return MPRemoteCommandHandlerStatusSuccess; }
+- (MPRemoteCommandHandlerStatus)remotePause { [self.player pause]; [self refresh:NO]; return MPRemoteCommandHandlerStatusSuccess; }
+- (MPRemoteCommandHandlerStatus)remoteToggle { [self toggle]; return MPRemoteCommandHandlerStatusSuccess; }
+- (MPRemoteCommandHandlerStatus)remoteNext { [self next]; return MPRemoteCommandHandlerStatusSuccess; }
+- (MPRemoteCommandHandlerStatus)remotePrev { [self prev]; return MPRemoteCommandHandlerStatusSuccess; }
+
+- (void)playAt:(NSInteger)i {
+    self.index = i;
+    NSDictionary *t = self.queue[i];
+    [[AVAudioSession sharedInstance] setActive:YES error:nil];
+    [self.player replaceCurrentItemWithPlayerItem:[AVPlayerItem playerItemWithURL:t[@"url"]]];
+    [self.player play];
+    self.name.text = self.miniName.text = t[@"title"];
+    self.artist.text = self.miniArtist.text = t[@"artist"];
+    self.elapsed.text = self.total.text = @"";
+    self.slider.value = 0;
+    [self.saveB setTitle:([t[@"url"] isFileURL] ? @"✓ Guardada" : @"⤓ Descargar") forState:UIControlStateNormal];
+    self.mini.hidden = NO;
+    [self.view setNeedsLayout];
+    NSString *key = t[@"art"];
+    [self image:key then:^(UIImage *img) {
+        if (self.index != i || ![self.queue[i][@"art"] isEqualToString:key]) return;
+        self.cover.image = self.miniArt.image = img;
+        [self refresh:self.player.rate > 0];
+    }];
+    [self refresh:YES];
+}
+
+- (void)refresh:(BOOL)playing {
+    NSString *icon = playing ? @"❚❚\uFE0E" : @"▶\uFE0E";
+    [self.playB setTitle:icon forState:UIControlStateNormal];
+    [self.miniPlay setTitle:icon forState:UIControlStateNormal];
+    if (!self.queue.count) return;
+    NSMutableDictionary *n = [@{MPMediaItemPropertyTitle:self.queue[self.index][@"title"], MPMediaItemPropertyArtist:self.queue[self.index][@"artist"], MPNowPlayingInfoPropertyPlaybackRate:@(playing ? 1 : 0)} mutableCopy];
+    double d = CMTimeGetSeconds(self.player.currentItem.duration), t = CMTimeGetSeconds(self.player.currentTime);
+    if (isfinite(d) && d > 0) n[MPMediaItemPropertyPlaybackDuration] = @(d);
+    if (isfinite(t)) n[MPNowPlayingInfoPropertyElapsedPlaybackTime] = @(t);
+    if (self.cover.image) n[MPMediaItemPropertyArtwork] = [[MPMediaItemArtwork alloc] initWithImage:self.cover.image];
+    [MPNowPlayingInfoCenter defaultCenter].nowPlayingInfo = n;
+}
+
+- (void)observeValueForKeyPath:(NSString *)k ofObject:(id)o change:(NSDictionary *)c context:(void *)x {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        AVPlayerItemStatus s = self.player.currentItem.status;
+        if (s == AVPlayerItemStatusReadyToPlay) { self.failures = 0; [self refresh:self.player.rate > 0]; }
+        if (s == AVPlayerItemStatusFailed && ++self.failures < 4) [self next];
+    });
+}
+- (void)ended:(NSNotification *)n { if (n.object == self.player.currentItem) [self next]; }
+- (void)toggle {
+    if (!self.player.currentItem) return;
     BOOL playing = self.player.rate > 0;
     if (playing) [self.player pause]; else [self.player play];
-    [self.playB setTitle:(playing ? @"▶\uFE0E" : @"❚❚\uFE0E") forState:UIControlStateNormal];
+    [self refresh:!playing];
 }
-
 - (void)step:(NSInteger)s {
-    NSInteger n = self.tracks.count;
+    NSInteger n = self.queue.count;
     if (!n) return;
-    NSUInteger i = self.current ? [self.tracks indexOfObject:self.current] : NSNotFound;
-    NSInteger j = i == NSNotFound ? 0 : ((NSInteger)i + s + n) % n;
-    if (self.shuffle && n > 1) j = ((i == NSNotFound ? 0 : i) + 1 + arc4random_uniform((uint32_t)n - 1)) % n;
-    [self play:self.tracks[j]];
+    NSInteger j = (self.index + s + n) % n;
+    if (self.shuffle && n > 1) j = (self.index + 1 + arc4random_uniform((uint32_t)n - 1)) % n;
+    [self playAt:j];
 }
 - (void)next { [self step:1]; }
-- (void)ended:(NSNotification *)n {
-    if (n.object != self.player.currentItem) return;
-    if (self.current) [self next];
-    else {
-        [self.player seekToTime:kCMTimeZero];
-        [self.playB setTitle:@"▶\uFE0E" forState:UIControlStateNormal];
-    }
-}
-
-- (void)online {
-    OnlineViewController *o = [OnlineViewController new];
-    __weak MusicViewController *me = self;
-    o.onPlay = ^(NSURL *url, NSString *title, NSString *artist) { [me stream:url title:title artist:artist]; };
-    o.onDownload = ^(NSURL *url, NSString *name, void (^done)(NSString *)) { [me download:url name:name done:done]; };
-    [self.navigationController pushViewController:o animated:YES];
-}
-
-- (void)stream:(NSURL *)url title:(NSString *)title artist:(NSString *)artist {
-    self.current = nil;
-    [self.player replaceCurrentItemWithPlayerItem:[AVPlayerItem playerItemWithURL:url]];
-    [self.player play];
-    self.name.text = title;
-    self.artist.text = artist;
-    self.cover.image = [self thumb:nil];
-    self.slider.value = 0;
-    self.elapsed.text = self.total.text = @"";
-    [self.playB setTitle:@"❚❚\uFE0E" forState:UIControlStateNormal];
-    [MPNowPlayingInfoCenter defaultCenter].nowPlayingInfo = @{MPMediaItemPropertyTitle:title, MPMediaItemPropertyArtist:artist};
-    [self.table reloadData];
-}
 - (void)prev { [self step:-1]; }
-
 - (void)mix {
     self.shuffle = !self.shuffle;
-    self.mixB.tintColor = self.shuffle ? RGB(190,120,255) : RGB(120,110,150);
+    self.mixB.tintColor = self.shuffle ? [UIColor whiteColor] : RGB(120,120,120);
 }
-
-- (NSString *)time:(double)s {
-    return [NSString stringWithFormat:@"%d:%02d", (int)s / 60, (int)s % 60];
-}
-
+- (void)seek { [self.player seekToTime:CMTimeMakeWithSeconds(self.slider.value, 600)]; }
+- (void)openPlayer { self.full.hidden = NO; }
+- (void)closePlayer { self.full.hidden = YES; }
+- (NSString *)time:(double)s { return [NSString stringWithFormat:@"%d:%02d", (int)s / 60, (int)s % 60]; }
 - (void)tick {
     double d = CMTimeGetSeconds(self.player.currentItem.duration), t = CMTimeGetSeconds(self.player.currentTime);
     if (!isfinite(d) || d <= 0 || self.slider.tracking) return;
@@ -249,72 +489,5 @@
     self.slider.value = t;
     self.elapsed.text = [self time:t];
     self.total.text = [self time:d];
-}
-
-- (void)seek {
-    [self.player seekToTime:CMTimeMakeWithSeconds(self.slider.value, 600)];
-}
-
-- (void)addURL {
-    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"Añadir canción" message:@"Enlace directo al audio" preferredStyle:UIAlertControllerStyleAlert];
-    [a addTextFieldWithConfigurationHandler:^(UITextField *t) { t.placeholder = @"http://192.168.43.1:8000/cancion.mp3"; t.keyboardType = UIKeyboardTypeURL; }];
-    [a addAction:[UIAlertAction actionWithTitle:@"Cancelar" style:UIAlertActionStyleCancel handler:nil]];
-    [a addAction:[UIAlertAction actionWithTitle:@"Descargar" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) {
-        [self download:[[a.textFields firstObject] text]];
-    }]];
-    [self presentViewController:a animated:YES completion:nil];
-}
-
-- (void)download:(NSString *)text {
-    NSURL *url = [NSURL URLWithString:text];
-    if (!url) url = [NSURL URLWithString:[text stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLFragmentAllowedCharacterSet]]];
-    if (!url) return;
-    self.title = @"Descargando...";
-    [self download:url name:[url lastPathComponent] done:^(NSString *error) {
-        self.title = error ? @"Error al descargar" : @"Mi música";
-    }];
-}
-
-- (void)download:(NSURL *)url name:(NSString *)name done:(void (^)(NSString *))done {
-    NSString *dest = [[self docs] stringByAppendingPathComponent:name];
-    [[[NSURLSession sharedSession] downloadTaskWithURL:url completionHandler:^(NSURL *tmp, NSURLResponse *r, NSError *e) {
-        NSString *error = e.localizedDescription;
-        if (!error && [(NSHTTPURLResponse *)r statusCode] != 200) error = @"El servidor rechazó la descarga";
-        if (!error) {
-            [[NSFileManager defaultManager] removeItemAtPath:dest error:nil];
-            if (![[NSFileManager defaultManager] moveItemAtURL:tmp toURL:[NSURL fileURLWithPath:dest] error:nil]) error = @"No se pudo guardar";
-        }
-        dispatch_async(dispatch_get_main_queue(), ^{
-            [self.info removeObjectForKey:name];
-            [self reload];
-            done(error);
-        });
-    }] resume];
-}
-
-- (NSInteger)tableView:(UITableView *)t numberOfRowsInSection:(NSInteger)s { return self.tracks.count; }
-
-- (UITableViewCell *)tableView:(UITableView *)t cellForRowAtIndexPath:(NSIndexPath *)p {
-    UITableViewCell *c = [t dequeueReusableCellWithIdentifier:@"c"];
-    if (!c) c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"c"];
-    NSString *f = self.tracks[p.row];
-    NSDictionary *d = [self meta:f];
-    c.backgroundColor = [UIColor clearColor];
-    c.imageView.image = d[@"art"];
-    c.textLabel.text = d[@"title"];
-    c.textLabel.textColor = [f isEqualToString:self.current] ? RGB(190,120,255) : [UIColor whiteColor];
-    c.detailTextLabel.text = d[@"artist"];
-    c.detailTextLabel.textColor = RGB(150,140,180);
-    return c;
-}
-
-- (void)tableView:(UITableView *)t didSelectRowAtIndexPath:(NSIndexPath *)p {
-    [t deselectRowAtIndexPath:p animated:YES];
-    [self play:self.tracks[p.row]];
-}
-
-- (void)tableView:(UITableView *)t commitEditingStyle:(UITableViewCellEditingStyle)s forRowAtIndexPath:(NSIndexPath *)p {
-    [[NSFileManager defaultManager] removeItemAtPath:[[self docs] stringByAppendingPathComponent:self.tracks[p.row]] error:nil];
-    [self reload];
 }
 @end
