@@ -2,6 +2,7 @@
 #import <AVFoundation/AVFoundation.h>
 #import <MediaPlayer/MediaPlayer.h>
 #import <CoreMedia/CoreMedia.h>
+#import <WebKit/WebKit.h>
 #define RGB(r,g,b) [UIColor colorWithRed:r/255.0 green:g/255.0 blue:b/255.0 alpha:1]
 enum { HOME, TRACKS, LIBRARY };
 
@@ -52,7 +53,12 @@ static UILabel *Label(CGFloat size, BOOL bold, UIView *v) {
 }
 @end
 
-@interface MusicViewController () <UICollectionViewDataSource, UICollectionViewDelegateFlowLayout, UISearchBarDelegate>
+@interface MusicViewController () <UICollectionViewDataSource, UICollectionViewDelegateFlowLayout, UISearchBarDelegate, WKScriptMessageHandler>
+@property (nonatomic, strong) WKWebView *web;
+@property (nonatomic, strong) UIButton *keyB;
+@property (nonatomic, strong) NSString *videoID;
+@property (nonatomic) BOOL ytPlaying, ytReady;
+@property (nonatomic) double ytTime, ytDuration;
 @property (nonatomic, strong) AVPlayer *player;
 @property (nonatomic, strong) UICollectionView *grid;
 @property (nonatomic, strong) UISearchBar *search;
@@ -171,6 +177,18 @@ static UILabel *Label(CGFloat size, BOOL bold, UIView *v) {
     self.mixB.tintColor = RGB(120,120,120);
     self.saveB = [self button:@"⤓ Descargar" size:17 action:@selector(saveCurrent) in:self.full];
 
+    WKWebViewConfiguration *cfg = [WKWebViewConfiguration new];
+    cfg.allowsInlineMediaPlayback = YES;
+    cfg.requiresUserActionForMediaPlayback = NO;
+    [cfg.userContentController addScriptMessageHandler:self name:@"yt"];
+    self.web = [[WKWebView alloc] initWithFrame:CGRectZero configuration:cfg];
+    self.web.opaque = NO;
+    self.web.backgroundColor = [UIColor blackColor];
+    self.web.scrollView.scrollEnabled = NO;
+    self.web.hidden = YES;
+    [self.full addSubview:self.web];
+    self.keyB = [self button:@"YouTube" size:15 action:@selector(askKey) in:self.view];
+
     [self setupAudio];
     [self home];
 }
@@ -187,6 +205,8 @@ static UILabel *Label(CGFloat size, BOOL bold, UIView *v) {
     self.back.hidden = !inside;
     self.back.frame = CGRectMake(6, 24, 44, 44);
     self.head.frame = CGRectMake(inside ? 54 : 16, 28, w - 70, 36);
+    self.keyB.hidden = self.mode != HOME;
+    self.keyB.frame = CGRectMake(w - 100, 26, 90, 40);
     self.search.hidden = self.chips.hidden = self.mode != HOME;
     self.search.frame = CGRectMake(8, 68, w - 16, 44);
     self.chips.frame = CGRectMake(0, 116, w, 44);
@@ -205,6 +225,9 @@ static UILabel *Label(CGFloat size, BOOL bold, UIView *v) {
     CGFloat s = MIN(w - 80, h - 330), x = (w - s) / 2, y = 70 + s;
     self.closeB.frame = CGRectMake(10, 26, 80, 40);
     self.cover.frame = CGRectMake(x, 70, s, s);
+    CGFloat vw = w - 40, vh = MIN(vw * 9 / 16, s);
+    vw = vh * 16 / 9;
+    self.web.frame = CGRectMake((w - vw) / 2, 70 + (s - vh) / 2, vw, vh);
     self.name.frame = CGRectMake(x, y + 18, s, 30);
     self.artist.frame = CGRectMake(x, y + 50, s, 22);
     self.slider.frame = CGRectMake(x, y + 82, s, 30);
@@ -223,9 +246,9 @@ static UILabel *Label(CGFloat size, BOOL bold, UIView *v) {
     self.mode = m;
     self.head.text = t;
     self.status.text = items.count ? @"" : (m == LIBRARY ? @"Todavía no tienes descargas" : @"");
+    [self.grid reloadData];
     [self.view setNeedsLayout];
     [self.view layoutIfNeeded];
-    [self.grid reloadData];
     self.grid.contentOffset = CGPointZero;
 }
 
@@ -261,6 +284,8 @@ static UILabel *Label(CGFloat size, BOOL bold, UIView *v) {
     NSString *q = [[text componentsSeparatedByCharactersInSet:[[NSCharacterSet alphanumericCharacterSet] invertedSet]] componentsJoinedByString:@" "];
     q = [q stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
     if (!q.length) return;
+    NSString *apiKey = [[NSUserDefaults standardUserDefaults] stringForKey:@"ytKey"];
+    if (apiKey.length) { [self findYouTube:text key:apiKey]; return; }
     NSURLComponents *c = [NSURLComponents componentsWithString:@"https://archive.org/advancedsearch.php"];
     c.queryItems = @[
         [NSURLQueryItem queryItemWithName:@"q" value:[NSString stringWithFormat:@"(%@) AND mediatype:(audio) AND format:(MP3) AND NOT collection:(podcasts OR podcasts_mirror OR radioprograms OR librivoxaudio OR audio_religion) AND NOT subject:(podcast) AND NOT access-restricted-item:true", q]],
@@ -281,6 +306,83 @@ static UILabel *Label(CGFloat size, BOOL bold, UIView *v) {
     }];
 }
 
+- (void)askKey {
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"Clave de YouTube Data API" message:@"Pega tu clave. Déjala vacía para usar Internet Archive." preferredStyle:UIAlertControllerStyleAlert];
+    [a addTextFieldWithConfigurationHandler:^(UITextField *f) { f.text = [[NSUserDefaults standardUserDefaults] stringForKey:@"ytKey"]; }];
+    __weak UIAlertController *wa = a;
+    [a addAction:[UIAlertAction actionWithTitle:@"Guardar" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) {
+        NSString *k = [[wa.textFields.firstObject text] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        [[NSUserDefaults standardUserDefaults] setObject:k forKey:@"ytKey"];
+        self.albums = nil;
+        [self home];
+    }]];
+    [a addAction:[UIAlertAction actionWithTitle:@"Cancelar" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:a animated:YES completion:nil];
+}
+
+- (NSString *)plain:(NSString *)t {
+    for (NSArray *p in @[@[@"&#39;", @"'"], @[@"&quot;", @"\""], @[@"&amp;", @"&"]])
+        t = [t stringByReplacingOccurrencesOfString:p[0] withString:p[1]];
+    return t;
+}
+
+- (void)findYouTube:(NSString *)text key:(NSString *)key {
+    NSURLComponents *c = [NSURLComponents componentsWithString:@"https://www.googleapis.com/youtube/v3/search"];
+    NSDictionary *params = @{@"part":@"snippet", @"type":@"video", @"videoCategoryId":@"10", @"videoEmbeddable":@"true", @"videoSyndicated":@"true", @"maxResults":@"50", @"q":text, @"key":key};
+    NSMutableArray *q = [NSMutableArray array];
+    for (NSString *k in params) [q addObject:[NSURLQueryItem queryItemWithName:k value:params[k]]];
+    c.queryItems = q;
+    [self show:@[] mode:HOME title:@"▶ Music"];
+    [self json:c.URL then:^(NSDictionary *j) {
+        if (j[@"error"]) { self.status.text = @"YouTube rechazó la búsqueda: revisa la clave o la cuota"; return; }
+        NSMutableArray *a = [NSMutableArray array];
+        for (NSDictionary *d in j[@"items"]) {
+            NSString *v = [self text:d[@"id"][@"videoId"]];
+            if (!v.length) continue;
+            NSDictionary *n = d[@"snippet"];
+            [a addObject:@{@"video":v, @"title":[self plain:[self text:n[@"title"]]], @"artist":[self plain:[self text:n[@"channelTitle"]]], @"art":[self text:n[@"thumbnails"][@"high"][@"url"]]}];
+        }
+        self.albums = a;
+        [self show:a mode:HOME title:@"▶ Music"];
+        if (!a.count) self.status.text = @"Sin resultados";
+    }];
+}
+
+- (void)loadVideo:(NSString *)v {
+    self.videoID = v;
+    self.ytReady = self.ytPlaying = NO;
+    self.ytTime = self.ytDuration = 0;
+    NSString *html = [NSString stringWithFormat:@"<meta name='viewport' content='width=device-width,initial-scale=1'><style>html,body,#p{margin:0;width:100%%;height:100%%;background:#000}</style><div id='p'></div><script>var id='%@',p;function send(k,a,b){window.webkit.messageHandlers.yt.postMessage([id,k,a||0,b||0])}"
+        "function onYouTubeIframeAPIReady(){p=new YT.Player('p',{videoId:id,width:'100%%',height:'100%%',playerVars:{playsinline:1,autoplay:1,rel:0,origin:'https://com.musicios.player'},events:{onReady:function(){send('ready');p.playVideo();setInterval(function(){send('time',p.getCurrentTime(),p.getDuration())},500)},onStateChange:function(e){send('state',e.data)},onError:function(e){send('error',e.data)}}})}"
+        "</script><script src='https://www.youtube.com/iframe_api'></script>", v];
+    [self.web loadHTMLString:html baseURL:[NSURL URLWithString:@"https://com.musicios.player"]];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        if ([self.videoID isEqualToString:v] && !self.ytReady) self.artist.text = @"YouTube no cargó en este dispositivo";
+    });
+}
+- (void)js:(NSString *)code { [self.web evaluateJavaScript:code completionHandler:nil]; }
+- (BOOL)isPlaying { return self.videoID ? self.ytPlaying : self.player.rate > 0; }
+
+- (void)userContentController:(WKUserContentController *)u didReceiveScriptMessage:(WKScriptMessage *)m {
+    NSArray *a = m.body;
+    if (![a[0] isEqual:self.videoID]) return;
+    NSString *k = a[1];
+    if ([k isEqualToString:@"ready"]) { self.ytReady = YES; self.failures = 0; }
+    else if ([k isEqualToString:@"time"]) {
+        self.ytTime = [a[2] doubleValue];
+        self.ytDuration = [a[3] doubleValue];
+        if (self.ytDuration <= 0 || self.slider.tracking) return;
+        self.slider.maximumValue = self.ytDuration;
+        self.slider.value = self.ytTime;
+        self.elapsed.text = [self time:self.ytTime];
+        self.total.text = [self time:self.ytDuration];
+    } else if ([k isEqualToString:@"state"]) {
+        NSInteger st = [a[2] integerValue];
+        if (st == 0) [self next];
+        else if (st == 1 || st == 2) { self.ytPlaying = st == 1; [self refresh:self.ytPlaying]; }
+    } else if ([k isEqualToString:@"error"] && ++self.failures < 4) [self next];
+}
+
 - (void)openAlbum:(NSDictionary *)album {
     [self show:@[] mode:TRACKS title:album[@"title"]];
     [self json:[NSURL URLWithString:[@"https://archive.org/metadata/" stringByAppendingString:album[@"id"]]] then:^(NSDictionary *j) {
@@ -292,6 +394,7 @@ static UILabel *Label(CGFloat size, BOOL bold, UIView *v) {
             if (!t.length) t = [[n lastPathComponent] stringByDeletingPathExtension];
             NSString *path = [n stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLPathAllowedCharacterSet]];
             NSURL *u = [NSURL URLWithString:[NSString stringWithFormat:@"https://archive.org/download/%@/%@", album[@"id"], path]];
+            if (!u) continue;
             [a addObject:@{@"title":t, @"artist":album[@"artist"], @"art":album[@"art"], @"url":u}];
         }
         [self show:a mode:TRACKS title:album[@"title"]];
@@ -335,6 +438,7 @@ static UILabel *Label(CGFloat size, BOOL bold, UIView *v) {
 }
 - (UICollectionViewCell *)collectionView:(UICollectionView *)v cellForItemAtIndexPath:(NSIndexPath *)p {
     Card *c = [v dequeueReusableCellWithReuseIdentifier:@"c" forIndexPath:p];
+    if (p.item >= self.items.count) return c;
     NSDictionary *d = self.items[p.item];
     c.title.text = d[@"title"];
     c.sub.text = d[@"artist"];
@@ -349,16 +453,17 @@ static UILabel *Label(CGFloat size, BOOL bold, UIView *v) {
 }
 - (void)collectionView:(UICollectionView *)v didSelectItemAtIndexPath:(NSIndexPath *)p {
     [self.search resignFirstResponder];
-    if (self.mode == HOME) { [self openAlbum:self.items[p.item]]; return; }
+    if (p.item >= self.items.count) return;
+    if (self.mode == HOME && !self.items[p.item][@"video"]) { [self openAlbum:self.items[p.item]]; return; }
     self.queue = self.items;
     self.failures = 0;
     [self playAt:p.item];
 }
 
-- (void)saveRow:(UIButton *)b { [self save:self.items[b.tag]]; }
+- (void)saveRow:(UIButton *)b { if (b.tag < self.items.count) [self save:self.items[b.tag]]; }
 - (void)saveCurrent { if (self.queue.count) [self save:self.queue[self.index]]; }
 - (void)save:(NSDictionary *)t {
-    if ([t[@"url"] isFileURL]) return;
+    if (!t[@"url"] || [t[@"url"] isFileURL]) return;
     NSString *safe = [[t[@"title"] componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"/\\:"]] componentsJoinedByString:@"-"];
     if (safe.length > 80) safe = [safe substringToIndex:80];
     NSString *dest = [[self docs] stringByAppendingPathComponent:[safe stringByAppendingString:@".mp3"]];
@@ -410,8 +515,8 @@ static UILabel *Label(CGFloat size, BOOL bold, UIView *v) {
     [r.nextTrackCommand addTarget:self action:@selector(remoteNext)];
     [r.previousTrackCommand addTarget:self action:@selector(remotePrev)];
 }
-- (MPRemoteCommandHandlerStatus)remotePlay { [self.player play]; [self refresh:YES]; return MPRemoteCommandHandlerStatusSuccess; }
-- (MPRemoteCommandHandlerStatus)remotePause { [self.player pause]; [self refresh:NO]; return MPRemoteCommandHandlerStatusSuccess; }
+- (MPRemoteCommandHandlerStatus)remotePlay { if (self.videoID) [self js:@"p.playVideo()"]; else [self.player play]; [self refresh:YES]; return MPRemoteCommandHandlerStatusSuccess; }
+- (MPRemoteCommandHandlerStatus)remotePause { if (self.videoID) [self js:@"p.pauseVideo()"]; else [self.player pause]; [self refresh:NO]; return MPRemoteCommandHandlerStatusSuccess; }
 - (MPRemoteCommandHandlerStatus)remoteToggle { [self toggle]; return MPRemoteCommandHandlerStatusSuccess; }
 - (MPRemoteCommandHandlerStatus)remoteNext { [self next]; return MPRemoteCommandHandlerStatusSuccess; }
 - (MPRemoteCommandHandlerStatus)remotePrev { [self prev]; return MPRemoteCommandHandlerStatusSuccess; }
@@ -420,8 +525,21 @@ static UILabel *Label(CGFloat size, BOOL bold, UIView *v) {
     self.index = i;
     NSDictionary *t = self.queue[i];
     [[AVAudioSession sharedInstance] setActive:YES error:nil];
-    [self.player replaceCurrentItemWithPlayerItem:[AVPlayerItem playerItemWithURL:t[@"url"]]];
-    [self.player play];
+    NSString *video = t[@"video"];
+    self.web.hidden = !video;
+    self.cover.hidden = self.saveB.hidden = video != nil;
+    if (video) {
+        [self.player pause];
+        [self.player replaceCurrentItemWithPlayerItem:nil];
+        self.full.hidden = NO;
+        [self loadVideo:video];
+    } else {
+        self.videoID = nil;
+        [self.web loadHTMLString:@"" baseURL:nil];
+        [self.player replaceCurrentItemWithPlayerItem:[AVPlayerItem playerItemWithURL:t[@"url"]]];
+        [self.player play];
+    }
+    self.cover.image = self.miniArt.image = nil;
     self.name.text = self.miniName.text = t[@"title"];
     self.artist.text = self.miniArtist.text = t[@"artist"];
     self.elapsed.text = self.total.text = @"";
@@ -433,9 +551,9 @@ static UILabel *Label(CGFloat size, BOOL bold, UIView *v) {
     [self image:key then:^(UIImage *img) {
         if (self.index != i || ![self.queue[i][@"art"] isEqualToString:key]) return;
         self.cover.image = self.miniArt.image = img;
-        [self refresh:self.player.rate > 0];
+        [self refresh:[self isPlaying]];
     }];
-    [self refresh:YES];
+    [self refresh:!video];
 }
 
 - (void)refresh:(BOOL)playing {
@@ -446,6 +564,7 @@ static UILabel *Label(CGFloat size, BOOL bold, UIView *v) {
     NSMutableDictionary *n = [@{MPMediaItemPropertyTitle:self.queue[self.index][@"title"], MPMediaItemPropertyArtist:self.queue[self.index][@"artist"], MPNowPlayingInfoPropertyPlaybackRate:@(playing ? 1 : 0)} mutableCopy];
     double d = CMTimeGetSeconds(self.player.currentItem.duration), t = CMTimeGetSeconds(self.player.currentTime);
     if (isfinite(d) && d > 0) n[MPMediaItemPropertyPlaybackDuration] = @(d);
+    if (self.videoID) { d = self.ytDuration; t = self.ytTime; if (d > 0) n[MPMediaItemPropertyPlaybackDuration] = @(d); }
     if (isfinite(t)) n[MPNowPlayingInfoPropertyElapsedPlaybackTime] = @(t);
     if (self.cover.image) n[MPMediaItemPropertyArtwork] = [[MPMediaItemArtwork alloc] initWithImage:self.cover.image];
     [MPNowPlayingInfoCenter defaultCenter].nowPlayingInfo = n;
@@ -460,6 +579,11 @@ static UILabel *Label(CGFloat size, BOOL bold, UIView *v) {
 }
 - (void)ended:(NSNotification *)n { if (n.object == self.player.currentItem) [self next]; }
 - (void)toggle {
+    if (self.videoID) {
+        self.full.hidden = NO;
+        [self js:self.ytPlaying ? @"p.pauseVideo()" : @"p.playVideo()"];
+        return;
+    }
     if (!self.player.currentItem) return;
     BOOL playing = self.player.rate > 0;
     if (playing) [self.player pause]; else [self.player play];
@@ -478,9 +602,9 @@ static UILabel *Label(CGFloat size, BOOL bold, UIView *v) {
     self.shuffle = !self.shuffle;
     self.mixB.tintColor = self.shuffle ? [UIColor whiteColor] : RGB(120,120,120);
 }
-- (void)seek { [self.player seekToTime:CMTimeMakeWithSeconds(self.slider.value, 600)]; }
+- (void)seek { if (self.videoID) [self js:[NSString stringWithFormat:@"p.seekTo(%f,true)", self.slider.value]]; else [self.player seekToTime:CMTimeMakeWithSeconds(self.slider.value, 600)]; }
 - (void)openPlayer { self.full.hidden = NO; }
-- (void)closePlayer { self.full.hidden = YES; }
+- (void)closePlayer { if (self.videoID) [self js:@"p.pauseVideo()"]; self.full.hidden = YES; }
 - (NSString *)time:(double)s { return [NSString stringWithFormat:@"%d:%02d", (int)s / 60, (int)s % 60]; }
 - (void)tick {
     double d = CMTimeGetSeconds(self.player.currentItem.duration), t = CMTimeGetSeconds(self.player.currentTime);
