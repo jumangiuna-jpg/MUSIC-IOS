@@ -337,7 +337,7 @@ static UILabel *Label(CGFloat size, BOOL bold, UIView *v) {
     c.queryItems = q;
     [self show:@[] mode:HOME title:@"▶ Music"];
     [self json:c.URL then:^(NSDictionary *j) {
-        if (j[@"error"]) { self.status.text = @"YouTube rechazó la búsqueda: revisa la clave o la cuota"; return; }
+        if (j[@"error"]) { self.status.text = @"YouTube rechazó la búsqueda"; NSString *m = [NSString stringWithFormat:@"%@ | Clave %@, largo %lu", j[@"error"][@"message"], @YT_KEY.length ? @"integrada" : @"escrita a mano", (unsigned long)key.length]; UIAlertController *al = [UIAlertController alertControllerWithTitle:@"Motivo de YouTube" message:m preferredStyle:UIAlertControllerStyleAlert]; [al addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]]; [self presentViewController:al animated:YES completion:nil]; return; }
         NSMutableArray *a = [NSMutableArray array];
         for (NSDictionary *d in j[@"items"]) {
             NSString *v = [self text:d[@"id"][@"videoId"]];
