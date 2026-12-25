@@ -1,0 +1,8 @@
+Package: com.musicios.player
+Name: Music iOS
+Version: 1.0
+Architecture: iphoneos-arm
+Description: Reproductor de musica para iOS 9
+Maintainer: jumangiuna-jpg
+Author: jumangiuna-jpg
+Section: Multimedia
