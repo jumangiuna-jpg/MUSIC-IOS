@@ -3,6 +3,9 @@
 #import <MediaPlayer/MediaPlayer.h>
 #import <CoreMedia/CoreMedia.h>
 #import <WebKit/WebKit.h>
+#ifndef YT_KEY
+#define YT_KEY ""
+#endif
 #define RGB(r,g,b) [UIColor colorWithRed:r/255.0 green:g/255.0 blue:b/255.0 alpha:1]
 enum { HOME, TRACKS, LIBRARY };
 
@@ -284,7 +287,7 @@ static UILabel *Label(CGFloat size, BOOL bold, UIView *v) {
     NSString *q = [[text componentsSeparatedByCharactersInSet:[[NSCharacterSet alphanumericCharacterSet] invertedSet]] componentsJoinedByString:@" "];
     q = [q stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
     if (!q.length) return;
-    NSString *apiKey = [[NSUserDefaults standardUserDefaults] stringForKey:@"ytKey"];
+    NSString *apiKey = @YT_KEY.length ? @YT_KEY : [[NSUserDefaults standardUserDefaults] stringForKey:@"ytKey"];
     if (apiKey.length) { [self findYouTube:text key:apiKey]; return; }
     NSURLComponents *c = [NSURLComponents componentsWithString:@"https://archive.org/advancedsearch.php"];
     c.queryItems = @[
