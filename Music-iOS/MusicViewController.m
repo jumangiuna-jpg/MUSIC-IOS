@@ -1,4 +1,5 @@
 #import "MusicViewController.h"
+#import "OnlineViewController.h"
 #import <MediaPlayer/MediaPlayer.h>
 #import <CoreMedia/CoreMedia.h>
 #define RGB(r,g,b) [UIColor colorWithRed:r/255.0 green:g/255.0 blue:b/255.0 alpha:1]
@@ -108,17 +109,19 @@
     self.slider.continuous = NO;
     [self.slider addTarget:self action:@selector(seek) forControlEvents:UIControlEventValueChanged];
     [self.bar addSubview:self.slider];
-    self.prevB = [self button:@"◀◀\uFE0E" size:26 action:@selector(prev)];
+    self.prevB = [self button:@"◀\uFE0E◀\uFE0E" size:26 action:@selector(prev)];
     self.playB = [self button:@"▶\uFE0E" size:40 action:@selector(toggle)];
-    self.nextB = [self button:@"▶▶\uFE0E" size:26 action:@selector(next)];
+    self.nextB = [self button:@"▶\uFE0E▶\uFE0E" size:26 action:@selector(next)];
     self.mixB = [self button:@"Aleatorio" size:14 action:@selector(mix)];
     self.mixB.tintColor = RGB(120,110,150);
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemAdd target:self action:@selector(addURL)];
 
+    self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemSearch target:self action:@selector(online)];
+
     self.player = [AVPlayer new];
     __weak MusicViewController *me = self;
     [self.player addPeriodicTimeObserverForInterval:CMTimeMake(1, 2) queue:nil usingBlock:^(CMTime t) { [me tick]; }];
-    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(next) name:AVPlayerItemDidPlayToEndTimeNotification object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(ended:) name:AVPlayerItemDidPlayToEndTimeNotification object:nil];
     [self reload];
 }
 
@@ -180,7 +183,7 @@
 }
 
 - (void)toggle {
-    if (!self.current) {
+    if (!self.player.currentItem) {
         if (self.tracks.count) [self play:self.tracks[0]];
         return;
     }
@@ -198,6 +201,36 @@
     [self play:self.tracks[j]];
 }
 - (void)next { [self step:1]; }
+- (void)ended:(NSNotification *)n {
+    if (n.object != self.player.currentItem) return;
+    if (self.current) [self next];
+    else {
+        [self.player seekToTime:kCMTimeZero];
+        [self.playB setTitle:@"▶\uFE0E" forState:UIControlStateNormal];
+    }
+}
+
+- (void)online {
+    OnlineViewController *o = [OnlineViewController new];
+    __weak MusicViewController *me = self;
+    o.onPlay = ^(NSURL *url, NSString *title, NSString *artist) { [me stream:url title:title artist:artist]; };
+    o.onDownload = ^(NSURL *url, NSString *name, void (^done)(NSString *)) { [me download:url name:name done:done]; };
+    [self.navigationController pushViewController:o animated:YES];
+}
+
+- (void)stream:(NSURL *)url title:(NSString *)title artist:(NSString *)artist {
+    self.current = nil;
+    [self.player replaceCurrentItemWithPlayerItem:[AVPlayerItem playerItemWithURL:url]];
+    [self.player play];
+    self.name.text = title;
+    self.artist.text = artist;
+    self.cover.image = [self thumb:nil];
+    self.slider.value = 0;
+    self.elapsed.text = self.total.text = @"";
+    [self.playB setTitle:@"❚❚\uFE0E" forState:UIControlStateNormal];
+    [MPNowPlayingInfoCenter defaultCenter].nowPlayingInfo = @{MPMediaItemPropertyTitle:title, MPMediaItemPropertyArtist:artist};
+    [self.table reloadData];
+}
 - (void)prev { [self step:-1]; }
 
 - (void)mix {
@@ -237,17 +270,24 @@
     if (!url) url = [NSURL URLWithString:[text stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLFragmentAllowedCharacterSet]]];
     if (!url) return;
     self.title = @"Descargando...";
-    NSString *dest = [[self docs] stringByAppendingPathComponent:[url lastPathComponent]];
+    [self download:url name:[url lastPathComponent] done:^(NSString *error) {
+        self.title = error ? @"Error al descargar" : @"Mi música";
+    }];
+}
+
+- (void)download:(NSURL *)url name:(NSString *)name done:(void (^)(NSString *))done {
+    NSString *dest = [[self docs] stringByAppendingPathComponent:name];
     [[[NSURLSession sharedSession] downloadTaskWithURL:url completionHandler:^(NSURL *tmp, NSURLResponse *r, NSError *e) {
-        BOOL ok = tmp && !e && [(NSHTTPURLResponse *)r statusCode] == 200;
-        if (ok) {
+        NSString *error = e.localizedDescription;
+        if (!error && [(NSHTTPURLResponse *)r statusCode] != 200) error = @"El servidor rechazó la descarga";
+        if (!error) {
             [[NSFileManager defaultManager] removeItemAtPath:dest error:nil];
-            ok = [[NSFileManager defaultManager] moveItemAtURL:tmp toURL:[NSURL fileURLWithPath:dest] error:nil];
+            if (![[NSFileManager defaultManager] moveItemAtURL:tmp toURL:[NSURL fileURLWithPath:dest] error:nil]) error = @"No se pudo guardar";
         }
         dispatch_async(dispatch_get_main_queue(), ^{
-            self.title = ok ? @"Mi música" : @"Error al descargar";
-            [self.info removeObjectForKey:[dest lastPathComponent]];
+            [self.info removeObjectForKey:name];
             [self reload];
+            done(error);
         });
     }] resume];
 }
