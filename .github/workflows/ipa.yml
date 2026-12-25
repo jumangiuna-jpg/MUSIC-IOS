@@ -14,7 +14,7 @@ jobs:
           mkdir -p $THEOS/toolchain $THEOS/sdks
           curl -sL https://github.com/L1ghtmann/llvm-project/releases/latest/download/iOSToolchain-x86_64.tar.xz | tar -xJf - -C $THEOS/toolchain/
           git clone --depth 1 https://github.com/theos/sdks.git /tmp/sdks
-          cp -r /tmp/sdks/iPhoneOS9.3.sdk $THEOS/sdks/
+          cp -r /tmp/sdks/iPhoneOS12.4.sdk $THEOS/sdks/
       - name: Iconos y pantallas
         run: |
           for s in 76 152; do convert Music-iOS/AppIcon.png -resize ${s}x${s} Resources/Icon-$s.png; done
